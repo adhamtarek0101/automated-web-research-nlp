@@ -7,10 +7,10 @@
 #      abbreviations (Dr., U.S., e.g.) intact. Each sentence keeps its
 #      original wording, source ID and position; a separate lowercase copy is
 #      used for scoring only.
-#   2. Page ranking with TF-IDF cosine similarity and BM25. The two result
-#      orders are combined by average rank position, with ties broken by the
-#      original search order. Raw scores are never added together. Empty
-#      vocabularies and pages with no topic match are handled explicitly.
+#   2. Page ranking with TF-IDF cosine similarity and BM25. Pages matching
+#      topic terms come first; within each group, the two result orders are
+#      combined by average rank position, with ties broken by search order.
+#      Raw scores are never added together. Empty vocabularies are handled.
 #   3. Sentence selection: up to 40 topic-relevant sentences per page are
 #      linked in a weighted similarity graph and scored with NetworkX
 #      PageRank (TextRank). If the graph has no edges, topic relevance is
@@ -359,7 +359,7 @@ def compute_bm25_scores(query: list[str], documents: list[list[str]]):
 
 
 def rank_sources(topic: str, sources: list[Source]) -> list[SourceRank]:
-    """Rank pages by the average of their TF-IDF and BM25 rank positions.
+    """Rank matching pages before non-matching pages, then combine rank positions.
 
     Raw scores are never added because their scales differ.
 
@@ -391,7 +391,10 @@ def rank_sources(topic: str, sources: list[Source]) -> list[SourceRank]:
     ]
     final_order = sorted(
         range(len(sources)),
-        key=lambda index: (average_ranks[index], search_ranks[index]),
+        key=lambda index: (
+            not (matched[index] or tfidf_scores[index] > 0),
+            average_ranks[index], search_ranks[index],
+        ),
     )
     return [
         SourceRank(

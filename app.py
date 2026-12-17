@@ -302,8 +302,8 @@ def submit_topic(raw_topic: str) -> None:
 st.set_page_config(page_title="Web Research Assistant", layout="wide")
 st.title("Web Research Assistant")
 st.caption(
-    "Searches the public web, reads up to five pages, and builds a cited, "
-    "extractive report. Runs locally on CPU with no API keys required."
+    "Searches the public web, reads up to five usable pages, and builds a "
+    "cited, extractive report. Runs locally on CPU with no API keys required."
 )
 with st.form("research_form"):
     topic_input = st.text_input(

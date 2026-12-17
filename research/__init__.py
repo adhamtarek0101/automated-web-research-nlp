@@ -1,8 +1,8 @@
 # Research pipeline package used by the Streamlit app in app.py.
 #
 # The package is split into three modules that run in order:
-#   sources.py   searches DuckDuckGo, respects robots.txt, downloads public
-#                HTML pages and extracts clean paragraphs with stable IDs.
+#   sources.py   searches the public web, respects robots.txt, downloads
+#                public HTML pages and extracts clean paragraphs with IDs.
 #   analysis.py  ranks pages against the topic, selects verbatim sentences
 #                with TextRank, extracts keywords and compares sources.
 #   report.py    builds one report record and renders it as Markdown and PDF.

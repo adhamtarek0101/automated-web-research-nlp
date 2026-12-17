@@ -1,9 +1,11 @@
 # Source collection stage: search, fetch, clean, and keep page metadata.
 #
-# Given a research topic, this module performs exactly one DuckDuckGo search
-# through the ddgs package, keeps up to ten results, and removes duplicate
-# URLs (ignoring fragments, letter case in the host, and trailing slashes).
-# It then tries the first five public HTTP(S) results one after another.
+# Given a research topic, this module performs one public web search through
+# the ddgs package's Yahoo provider, keeps up to twenty results,
+# and removes duplicate URLs (ignoring fragments, host case, and trailing
+# slashes).
+# It then tries results in order until five usable pages are collected or
+# the results are exhausted.
 #
 # For every page it:
 #   - checks the site's robots.txt and skips disallowed pages,
@@ -42,14 +44,15 @@ from bs4 import BeautifulSoup
 from ddgs import DDGS
 
 USER_AGENT = "LocalResearchAssistant/1.0 (educational, low-volume)"
-MAX_SEARCH_RESULTS = 10
+MAX_SEARCH_RESULTS = 20
+YAHOO_RESULTS_PER_PAGE = 7
 MAX_PAGES = 5
 CONNECT_TIMEOUT_SECONDS = 5
 READ_TIMEOUT_SECONDS = 15
 REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
 MAX_BYTES = 3 * 1024 * 1024
 MIN_PARAGRAPH_CHARS = 40
-MIN_PAGE_CHARS = 200
+MIN_PAGE_CHARS = 100
 REMOVED_TAGS = (
     "script", "style", "noscript", "template", "nav", "header", "footer",
     "aside", "form", "iframe", "svg", "button",
@@ -198,8 +201,8 @@ def check_public_http_url(url: str) -> bool:
     return not (re.fullmatch(r"[\d.]+", host) or ":" in host)
 
 
-def search_duckduckgo(query: str, max_results: int) -> list[dict]:
-    """Search DuckDuckGo through the ddgs package.
+def search_ddgs(query: str, max_results: int) -> list[dict]:
+    """Search Yahoo pages first, then fall back to automatic provider search.
 
     Args:
         query: Search query.
@@ -208,10 +211,42 @@ def search_duckduckgo(query: str, max_results: int) -> list[dict]:
     Returns:
         Raw result dictionaries with ``title`` and ``href`` keys.
     """
-    raw_results = DDGS().text(
-        query, max_results=max_results, backend="duckduckgo",
-    )
-    return list(raw_results or [])
+    ddgs = DDGS()
+    yahoo_error: Exception | None = None
+    usable_yahoo_results: list[dict] = []
+    page_count = (
+        max_results + YAHOO_RESULTS_PER_PAGE - 1
+    ) // YAHOO_RESULTS_PER_PAGE
+    for page in range(1, page_count + 1):
+        try:
+            page_results = list(ddgs.text(
+                query, max_results=YAHOO_RESULTS_PER_PAGE,
+                backend="yahoo", page=page,
+            ) or [])
+        except Exception as error:
+            yahoo_error = error
+            break
+        if not page_results:
+            break
+        usable_yahoo_results.extend(
+            result for result in page_results
+            if check_public_http_url(
+                (result.get("href") or result.get("url") or "").strip()
+            )
+        )
+        if len(usable_yahoo_results) >= max_results:
+            return usable_yahoo_results[:max_results]
+    try:
+        fallback_results = list(ddgs.text(
+            query, max_results=max_results * 2, backend="auto",
+        ) or [])
+    except Exception as error:
+        if usable_yahoo_results:
+            return usable_yahoo_results
+        if yahoo_error:
+            raise error from yahoo_error
+        raise
+    return usable_yahoo_results + fallback_results
 
 
 def search_web(
@@ -232,7 +267,7 @@ def search_web(
     Raises:
         SearchError: If the provider fails or refuses the request.
     """
-    searcher = searcher or search_duckduckgo
+    searcher = searcher or search_ddgs
     try:
         raw_results = list(searcher(topic, max_results))
     except Exception as error:
@@ -249,6 +284,12 @@ def search_web(
     # Keep the first occurrence of each URL, ignoring fragments.
     for raw_result in raw_results:
         url = (raw_result.get("href") or raw_result.get("url") or "").strip()
+        url_parts = urlsplit(url)
+        if (
+            url_parts.scheme.lower() not in ("http", "https")
+            or not url_parts.netloc
+        ):
+            continue
         key = normalize_url(url) if url else ""
         if not url or key in seen_keys:
             continue
@@ -622,14 +663,14 @@ def collect_sources(
     max_pages: int = MAX_PAGES,
     progress: ProgressCallback | None = None,
 ) -> SourceCollection:
-    """Search once and try up to ``max_pages`` public pages in order.
+    """Search once and collect up to ``max_pages`` usable public pages.
 
     Args:
         topic: Research topic entered by the user.
         searcher: Optional search function, used to mock the provider.
         session: Optional HTTP session, used to mock requests.
         robots_allowed: Optional robots.txt permission check.
-        max_pages: Maximum number of pages to request.
+        max_pages: Maximum number of usable pages to collect.
         progress: Optional callback receiving status messages.
 
     Returns:
@@ -643,12 +684,11 @@ def collect_sources(
     session = session or requests.Session()
     robots_allowed = robots_allowed or RobotsChecker(session).check_allowed
     report_progress = progress or (lambda message: None)
-    report_progress("Searching DuckDuckGo...")
+    report_progress("Searching the web...")
     collection = SourceCollection(
         topic=topic, results=search_web(topic, searcher),
     )
     content_hashes: set[str] = set()
-    pages_tried = 0
     # Try results sequentially, recording an outcome for every result.
     for search_result in collection.results:
         outcome = FetchOutcome(
@@ -656,16 +696,19 @@ def collect_sources(
             url=search_result.url, status="not tried",
         )
         collection.outcomes.append(outcome)
-        if pages_tried >= max_pages:
-            outcome.reason = f"Page limit reached ({max_pages} pages per run)."
+        if len(collection.sources) >= max_pages:
+            outcome.reason = (
+                f"Target reached ({max_pages} usable pages per run)."
+            )
             continue
         skip_reason = find_skip_reason(search_result.url)
         if skip_reason:
             outcome.status, outcome.reason = "skipped", skip_reason
             continue
-        pages_tried += 1
         report_progress(
-            f"Fetching page {pages_tried} of {max_pages}: {search_result.url}"
+            f"Trying result {search_result.rank} of "
+            f"{len(collection.results)} ({len(collection.sources)} of "
+            f"{max_pages} usable pages collected): {search_result.url}"
         )
         try:
             if not robots_allowed(search_result.url):

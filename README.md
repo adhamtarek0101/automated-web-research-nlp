@@ -26,8 +26,8 @@ Open the local URL that Streamlit prints (usually <http://localhost:8501>).
 ## Usage
 
 1. Type a topic such as `urban trees and summer temperatures`.
-2. Click **Research**. The app searches DuckDuckGo once and tries up to five
-   pages one at a time.
+2. Click **Research**. The app searches the public web once and tries results
+   one at a time until five readable pages are collected or results run out.
 3. Review the **Search results and extraction status** table. It shows why
    each page was used, skipped, or failed.
 4. Read the report, or use the **Analysis** and **Source text** tabs to check
@@ -49,14 +49,19 @@ tests/                 Offline tests with mocked search and HTTP
 examples/research.md   Cited report from a real run
 ```
 
-1. **Sources** (`research/sources.py`). Searches DuckDuckGo through `ddgs`
-   (up to 10 results) and removes duplicate URLs. Then it tries the first five
-   public HTTP(S) pages. It respects `robots.txt` and checks status, content
-   type, and response size, with timeouts. Pages are parsed with
+1. **Sources** (`research/sources.py`). Searches the public web through Yahoo
+   using `ddgs` (up to 20 results), then falls back to automatic provider
+   selection when needed, and removes duplicate URLs. Then it tries public
+   HTTP(S) results until five usable pages are
+   collected or results run out. It respects `robots.txt` and checks status,
+   content type, and response size, with timeouts. Pages are parsed with
    BeautifulSoup's `html.parser`, with scripts, navigation, headers, footers,
    and sidebars removed. Text comes from `article`/`main` paragraphs, falling
    back to body paragraphs. Each usable page gets a stable ID (`S1`, `S2`, ...).
-   Search snippets are never used as evidence.
+   Search snippets are never used as evidence. Yahoo search through `ddgs`
+   requires no API key or paid plan, though results may be rate-limited. Using
+   Google's official search API would require separate setup and an API key,
+   and may incur charges depending on its quota or plan.
 2. **Analysis** (`research/analysis.py`).
    - Pages are ranked by TF-IDF cosine similarity and BM25. The two orders are
      combined by average rank position, with ties broken by search order.
@@ -78,21 +83,27 @@ examples/research.md   Cited report from a real run
 
 ## Limits
 
-- Only English, static HTML pages. PDFs, login walls, paywalls, and
-  JavaScript-only pages are skipped with a reason. Access restrictions are
-  never bypassed.
-- One search and at most five pages per run, kept only in memory.
+- Search uses Yahoo via `ddgs`, with automatic provider fallback. It requires
+  no separate search API key or paid plan, but results may be incomplete,
+  change over time, or be rate-limited.
+- The app searches up to 20 candidates and uses at most five usable pages per
+  run. Five sources are not guaranteed: pages may be blocked, duplicates,
+  PDFs, or otherwise unreadable. Access restrictions are never bypassed.
+- Reports quote and cite retrieved pages. TF-IDF, BM25, and TextRank help rank
+  relevant text; they do not independently verify facts. Check claims against
+  the cited sources.
+- To keep compute and setup requirements low, the project uses no LLM, learned
+  embedding model, or vector database. It relies on traditional NLP methods
+  for retrieval and ranking instead.
 - Keyword statistics cannot judge source quality, sarcasm, or paraphrase.
 - The difference check can miss disagreements or flag compatible claims. A
   lack of flags does not mean the sources agree.
-- Search results change over time, so the same topic can give different
-  reports.
 
 ## Troubleshooting
 
 | Problem | What to try |
 |---|---|
-| "The web search could not be completed" | Check your connection. DuckDuckGo may rate-limit repeated searches; wait a minute and retry. |
+| "The web search could not be completed" | Check your connection. Search providers may rate-limit repeated searches; wait a minute and retry. |
 | "The search worked but returned no results" | Use a broader or differently worded topic. |
 | "None of the pages could be read" | The status table lists each reason (timeouts, robots.txt, PDFs, JavaScript pages). Try a different topic wording. |
 | No findings shown | The pages did not contain the topic terms. Rephrase the topic with common words. |

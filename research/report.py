@@ -57,7 +57,7 @@ BASE_LIMITATIONS = [
     "The difference check is a simple numeric heuristic: it can miss real "
     "disagreements or flag compatible claims. A lack of flags does not mean "
     "the sources agree.",
-    "Only up to five static English HTML pages from a single search were "
+    "Up to five usable static English HTML pages from a single search were "
     "read; PDFs, login walls, and JavaScript-only pages are skipped.",
     "Web pages and search results change over time; re-running the same "
     "topic may give different results.",

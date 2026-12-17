@@ -1,6 +1,6 @@
 # Offline tests for the source collection stage (research/sources.py).
 #
-# The DuckDuckGo search and all HTTP requests are replaced with small
+# The search provider and all HTTP requests are replaced with small
 # in-memory fakes, so these tests never touch the network. They cover:
 #   - rejecting blank topics,
 #   - removing duplicate search results and URL fragments,
@@ -9,7 +9,7 @@
 #   - falling back to body paragraphs when there is no article or main,
 #   - partial success when one page times out,
 #   - skipping duplicate content, PDFs and restricted pages,
-#   - trying no more than five pages per run,
+#   - continuing after failures until five usable pages are collected,
 #   - reporting reasons when no page is readable,
 #   - respecting robots.txt and the response size limit.
 #
@@ -196,6 +196,60 @@ def test_search_provider_error_differs_from_no_results():
     assert sources.search_web("topic", lambda query, limit: []) == []
 
 
+def test_ddgs_search_uses_yahoo_and_discards_relative_links(monkeypatch):
+    """Test Yahoo results fall back when they contain too few usable URLs."""
+    calls = []
+
+    class FakeDDGS:
+        def text(self, query, **kwargs):
+            calls.append((query, kwargs))
+            if kwargs["backend"] == "yahoo":
+                return [
+                    {"title": "Redirect", "href": "/go/v1/not-a-destination"},
+                    {"title": "Result", "href": "https://example.org/"},
+                ]
+            return [{"title": "Fallback", "href": "https://fallback.org/"}]
+
+    monkeypatch.setattr(sources, "DDGS", FakeDDGS)
+    results = sources.search_web("urban trees", max_results=2)
+
+    assert [result.url for result in results] == [
+        "https://example.org/", "https://fallback.org/",
+    ]
+    assert calls == [
+        (
+            "urban trees",
+            {"max_results": 7, "backend": "yahoo", "page": 1},
+        ),
+        ("urban trees", {"max_results": 4, "backend": "auto"}),
+    ]
+
+
+def test_yahoo_search_paginates_to_fill_search_candidates(monkeypatch):
+    """Test that Yahoo pages are queried until the candidate cap is reached."""
+    calls = []
+
+    class FakeDDGS:
+        def text(self, query, **kwargs):
+            calls.append(kwargs)
+            page = kwargs["page"]
+            first_result = (page - 1) * 7 + 1
+            return [
+                {
+                    "title": f"Result {number}",
+                    "href": f"https://site{number}.org/page",
+                }
+                for number in range(first_result, first_result + 7)
+            ]
+
+    monkeypatch.setattr(sources, "DDGS", FakeDDGS)
+    results = sources.search_ddgs("topic", max_results=15)
+
+    assert len(results) == 15
+    assert [call["page"] for call in calls] == [1, 2, 3]
+    assert all(call["max_results"] == 7 for call in calls)
+
+
 def test_noisy_html_keeps_article_paragraphs_only():
     """Test that boilerplate is removed and repeated paragraphs dropped."""
     html = build_article("Urban trees can cool neighbourhoods in summer heat.")
@@ -269,17 +323,34 @@ def test_duplicate_pdf_and_restricted_pages_are_skipped():
     assert "PDF" in reasons["https://e.org/report.pdf"]
 
 
-def test_only_first_five_pages_are_tried():
-    """Test that at most five pages are requested per run."""
-    urls = [f"https://site{number}.org/page" for number in range(8)]
-    session = FakeSession({})
+def test_attempts_more_results_until_five_pages_are_used():
+    """Test that failures do not count toward the usable-page limit."""
+    urls = [f"https://site{number}.org/page" for number in range(10)]
+    pages = {
+        url: (
+            FakeResponse(status=403) if number < 3 else
+            FakeResponse(text=build_article(
+                f"Page {number} discusses urban trees and city cooling."
+            ))
+        )
+        for number, url in enumerate(urls)
+    }
+    session = FakeSession(pages)
     collection = sources.collect_sources(
         "topic", create_searcher(*urls), session=session,
         robots_allowed=allow_all,
     )
-    statuses = [outcome.status for outcome in collection.outcomes]
-    assert len(session.requested_urls) == 5
-    assert statuses[5:] == ["not tried"] * 3
+    assert len(session.requested_urls) == 8
+    assert [source.url for source in collection.sources] == urls[3:8]
+    assert [outcome.status for outcome in collection.outcomes[:3]] == [
+        "failed", "failed", "failed",
+    ]
+    assert [outcome.status for outcome in collection.outcomes[3:8]] == [
+        "used",
+    ] * 5
+    assert [outcome.status for outcome in collection.outcomes[8:]] == [
+        "not tried", "not tried",
+    ]
 
 
 def test_no_readable_pages_reports_reasons():
