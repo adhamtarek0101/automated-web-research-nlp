@@ -1,0 +1,28 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Streamlit local state
+.streamlit/secrets.toml
+
+# Generated local reports (the tracked example lives in examples/)
+/research-*.md
+/research-*.pdf
+/reports/
+/output/
+
+# Personal notes (not part of the published project)
+GITHUB_AND_CV.md
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
